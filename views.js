@@ -345,7 +345,9 @@ route(/^#\/c\/([^/]+)(?:\/(\w+))?$/, (key, tabArg) => {
       <div><span>Stage</span><b>${esc(c.pipeline_stage || "Prospect")}</b></div>
       ${v.rate ? `<div><span>Film use</span><b class="t-green">${esc(String(v.rate.text).replace(/^≈\s*/, "≈").replace(/\s*rolls?\/yr/, "/yr"))}</b></div>` : v.reorder ? `<div><span>Film</span><b>${esc(v.reorder.text)}</b></div>` : `<div><span>Owner</span><b>${esc(v.owners || "—")}</b></div>`}
     </div>
-    ${v.reorder && v.rate ? `<div style="margin-top:8px"><span class="chip c-${esc(v.reorder.tone === "sub" ? "" : v.reorder.tone)}">${esc(v.reorder.text)}</span>${v.owners ? `<span class="chip">🧑‍💼 ${esc(v.owners)}</span>` : ""}</div>` : ""}
+    ${(() => { const fcb = (v.films || []).length ? `<a class="chip" style="background:#f3eefa;color:#7f5ba6;font-weight:700;text-decoration:none" href="#/filmcheck/${encodeURIComponent(key)}">🎞 Film check${pend(key, "film_check").length ? " ✓" : ""}</a>` : "";
+      return v.reorder && v.rate ? `<div style="margin-top:8px"><span class="chip c-${esc(v.reorder.tone === "sub" ? "" : v.reorder.tone)}">${esc(v.reorder.text)}</span>${v.owners ? `<span class="chip">🧑‍💼 ${esc(v.owners)}</span>` : ""}${fcb}</div>`
+        : fcb ? `<div style="margin-top:8px">${fcb}</div>` : ""; })()}
     <div class="qa">
       ${qbtn(mc && dialable(mc.number), `tel:${esc(digits(mc && mc.number))}`, "phone", "Call", `data-call="${esc(key)}" data-num="${esc(mc && mc.number || "")}"`)}
       ${qbtn(mc && dialable(mc.number), `sms:${esc(digits(mc && mc.number))}`, "msg", "Text")}
@@ -509,7 +511,7 @@ function quickAddSheet(key) {
   const k = encodeURIComponent(key), c = IDX.co.get(key);
   const items = [["📝","Note","#4f46e5",`#/add/note/${k}`],["📞","Log call","#0891b2",`#/call/${k}`],["✅","Action","#16a34a",`#/add/action/${k}`],["🤝","Visit","#2563eb",`#/add/meeting/${k}`],
     ["📷","Photo","#db2777",`photo`],["💷","Quote","#f59e0b",`#/add/quote/${k}`],["🛒","Order","#0d9488",`#/add/order/${k}`],["✍️","Sign-off","#7c3aed",`#/sign/${k}`],
-    ["👤","Contact","#64748b",`#/add/contact/${k}`],["🧪","Samples","#9333ea",`#/samples/${k}`],["📍","Address","#ea580c",`#/add/address/${k}`],["🧮","Cost/pack","#0f766e",`#/pack/${k}`],["🔖","Reorder QR","#b91c1c","reorder"],["📋","Brief","#334155",`#/brief/${k}`]];
+    ["👤","Contact","#64748b",`#/add/contact/${k}`],["🧪","Samples","#9333ea",`#/samples/${k}`],...(((view(key) || {}).films || []).length ? [["🎞","Film check","#7f5ba6",`#/filmcheck/${k}`]] : []),["📍","Address","#ea580c",`#/add/address/${k}`],["🧮","Cost/pack","#0f766e",`#/pack/${k}`],["🔖","Reorder QR","#b91c1c","reorder"],["📋","Brief","#334155",`#/brief/${k}`]];
   openSheet(`<b style="font-size:17px">${esc(c ? c.name : "")}</b><div class="sgrid" style="margin-top:14px">${items.map(([i, l, col, href]) =>
     href === "reorder" ? `<button data-ro="1"><span class="ic" style="background:${col}">${i}</span>${l}</button>` : href === "photo" ? `<button data-ph="1"><span class="ic" style="background:${col}">${i}</span>${l}</button>` : `<a href="${href}"><span class="ic" style="background:${col}">${i}</span>${l}</a>`).join("")}</div><button class="btn block sec" id="delCo" style="margin-top:14px;color:var(--red);font-size:14px">🗑 Delete this company</button>`, el => {
     el.querySelector("#delCo").onclick = () => deleteCompany(key);
@@ -635,6 +637,7 @@ route(/^#\/prices$/, () => {
 function calculators(host) {
   const f = (id, label, val = "", extra = "") => `<div><label class="f">${label}</label><input class="f" id="${id}" type="number" inputmode="decimal" step="any" value="${val}" ${extra}></div>`;
   host.innerHTML = `
+  <a class="card row" href="#/filmprice" style="display:flex;margin-top:8px"><span style="font-size:26px">🔮</span><div class="m"><b>Film price guide</b><div class="small">APPROX price for any polyolefin roll, from what you've sold at — plus cost per pack</div></div><span class="chev">›</span></a>
   <a class="card row" href="#/pack" style="display:flex;margin-top:8px"><span style="font-size:26px">🧮</span><div class="m"><b>Cost per pack</b><div class="small">Pack size → film width, metres per pack, packs per roll and £ per pack (roll price optional)</div></div><span class="chev">›</span></a>
   <div class="card"><b>📈 GP / margin checker</b><div class="two">${f("gpCost", "Cost £")}${f("gpSale", "Sale price £")}</div><div class="two">${f("gpTarget", "…or target GP %")}<div></div></div><div class="totals" id="gpOut"></div></div>
   <div class="card"><b>🧾 VAT</b><div class="two">${f("vatAmt", "Amount £")}${f("vatRate", "VAT %", defaultVatPct())}</div><div class="totals" id="vatOut"></div></div>

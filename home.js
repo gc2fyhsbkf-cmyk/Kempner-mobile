@@ -137,6 +137,7 @@ route(/^#\/more$/, () => {
     <h2>Selling</h2>
     <div class="mgrid">
       ${t("#/prices", "💷", "#7c3aed", "Prices & tools", "Price list, calculators")}
+      ${t("#/filmprice", "🔮", "#be123c", "Film price guide", "APPROX price for any roll")}
       ${t("#/pack", "🧮", "#0f766e", "Cost per pack", "Packs per roll, cost per pack")}
       ${t("#/card", "🪪", "#d7182a", "My business card", "Show your QR to be saved")}
       ${t("#/videos", "🎬", "#0d9488", "Videos", "Machine demos to show")}

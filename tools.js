@@ -38,6 +38,88 @@ function knownPrice(key, widthMm, micron) {
   }
   return null;
 }
+// ---------- FILM PRICE GUIDE (same maths as the CRM's estimate_film_price) ----------
+// APPROX roll price for any polyolefin roll from the prices you've sold at: £ per m²,
+// CX kept apart, folded film = twice the area, other thicknesses scaled by thickness.
+function estimateFilm(t, w, L, folded = true, cx = false) {
+  const book = (SNAP && SNAP.price_book) || null;
+  t = +t; w = +w; L = +L || +rollLengths()[String(t)] || 0;
+  if (!(t > 0 && w > 0)) return {error: "Enter a thickness and a width."};
+  if (!(L > 0)) return {error: `No standard roll length for ${t}µm — enter the roll length.`};
+  const area = (w / 1000) * L * (folded ? 2 : 1), kind = cx ? "CX" : "non-CX";
+  const pool = ((book && book.specs) || []).filter(x => !!x.cx === !!cx && x.rate > 0);
+  if (!book) return {error: "Sync with the CRM (10.20+) to get the price guide."};
+  if (!pool.length) return {error: `No confirmed ${kind} film orders to work from yet.`};
+  const ex = pool.find(x => x.t === t && x.w === w && Math.abs(x.L - L) < 1 && !!x.folded === !!folded);
+  if (ex) return {price: ex.ref, rate: ex.rate, area, L, conf: "known", basis: `Orders of this exact roll (${ex.note}).`, refs: [ex]};
+  const rateAt = (g, width) => {
+    const pts = {}; g.forEach(x => (pts[x.w] = pts[x.w] || []).push(x.rate));
+    const line = Object.entries(pts).map(([wd, r]) => [+wd, book.mode === "average" ? r.reduce((a, b) => a + b, 0) / r.length : Math.max(...r)]).sort((a, b) => a[0] - b[0]);
+    if (width <= line[0][0]) return [line[0][1], width >= line[0][0]];
+    if (width >= line[line.length - 1][0]) return [line[line.length - 1][1], width <= line[line.length - 1][0]];
+    for (let i = 0; i < line.length - 1; i++) { const [w0, r0] = line[i], [w1, r1] = line[i + 1];
+      if (w0 <= width && width <= w1) return [r0 + (r1 - r0) * (width - w0) / (w1 - w0), true]; }
+    return [line[line.length - 1][1], false];
+  };
+  const same = pool.filter(x => x.t === t);
+  if (same.length) {
+    const [rate, inside] = rateAt(same, w), ws = [...new Set(same.map(x => x.w))].sort((a, b) => a - b);
+    const conf = inside && ws.length >= 2 ? "good" : "rough";
+    const basis = ws.length === 1 ? `Pro-rata from ${t}µm ${kind} at ${ws[0]}mm.` : inside ? `Between the ${t}µm ${kind} widths you've sold (${ws.join(", ")}mm).`
+      : `Outside the ${t}µm ${kind} widths you've sold (${ws[0]}–${ws[ws.length - 1]}mm): nearest width's rate.`;
+    return {price: rate * area, rate, area, L, conf, basis, refs: same.sort((a, b) => Math.abs(a.w - w) - Math.abs(b.w - w)).slice(0, 3)};
+  }
+  const tr = [...new Set(pool.map(x => x.t))].sort((a, b) => Math.abs(a - t) - Math.abs(b - t))[0];
+  const rate = rateAt(pool.filter(x => x.t === tr), w)[0] * (t / tr);
+  return {price: rate * area, rate, area, L, conf: "rough", basis: `No ${t}µm ${kind} orders yet: scaled from ${tr}µm by thickness.`,
+    refs: pool.slice().sort((a, b) => Math.abs(a.t - t) - Math.abs(b.t - t) || Math.abs(a.w - w) - Math.abs(b.w - w)).slice(0, 3)};
+}
+const CONF = {known: ["known price", "var(--green)"], good: ["good guide", "#2563eb"], rough: ["rough guide", "#d97706"]};
+
+route(/^#\/filmprice$/, () => {
+  setHeader("Film price guide", "#/prices", "prices");
+  const st = Object.assign({t: "19", w: "", L: "", fold: "1", cx: false, pl: "", pw: "", ph: ""}, META.fpg || {});
+  const ths = Object.keys(rollLengths()).map(Number).sort((a, b) => a - b);
+  const book = SNAP && SNAP.price_book;
+  $("#view").innerHTML = `
+    <div id="fpOut"></div>
+    <div class="card">
+      <div class="two"><div><label class="f" style="margin-top:0">Thickness</label><select class="f" id="fT">${ths.map(t => `<option value="${t}" ${+st.t === t ? "selected" : ""}>${t}µm</option>`).join("")}</select></div>
+        <div><label class="f" style="margin-top:0">Width mm</label><input class="f" id="fW" type="number" inputmode="decimal" value="${esc(st.w)}" placeholder="e.g. 450"></div></div>
+      <div class="two"><div><label class="f">Roll length m</label><input class="f" id="fL" type="number" inputmode="decimal" value="${esc(st.L)}" placeholder="standard"></div>
+        <div><label class="f">Fold</label><select class="f" id="fF"><option value="1" ${st.fold === "1" ? "selected" : ""}>Centrefold</option><option value="0" ${st.fold === "0" ? "selected" : ""}>Flat</option></select></div></div>
+      <label class="check" style="margin-top:10px"><input type="checkbox" id="fCX" ${st.cx ? "checked" : ""}> CX</label>
+    </div>
+    <div class="card"><b>Cost per pack</b> <span class="small">(optional · L-sealer, mm)</span>
+      <div class="two" style="margin-top:6px"><div><label class="f" style="margin-top:0">Length</label><input class="f" id="pL" type="number" inputmode="decimal" value="${esc(st.pl)}"></div>
+        <div><label class="f" style="margin-top:0">Width</label><input class="f" id="pW" type="number" inputmode="decimal" value="${esc(st.pw)}"></div></div>
+      <div class="two"><div><label class="f">Height</label><input class="f" id="pH" type="number" inputmode="decimal" value="${esc(st.ph)}"></div><div></div></div>
+      <div id="fpPack" class="small" style="margin-top:8px"></div></div>
+    <div class="small" style="margin:6px 4px 20px">APPROX — a guide from ${book ? `${book.specs.length} film spec${book.specs.length === 1 ? "" : "s"} with confirmed orders (each at its ${book.mode === "average" ? "average" : "highest, odd ones left out"} price), as of ${esc(book.built || "")}` : "your orders, once the CRM has synced"}. Not a quote.</div>`;
+  const v = $("#view"), q = id => v.querySelector("#" + id);
+  const calc = () => {
+    const s = {t: q("fT").value, w: q("fW").value, L: q("fL").value, fold: q("fF").value, cx: q("fCX").checked, pl: q("pL").value, pw: q("pW").value, ph: q("pH").value};
+    META.fpg = s; saveMeta();
+    const r = estimateFilm(s.t, s.w, s.L, s.fold === "1", s.cx), out = q("fpOut");
+    if (r.error) { out.innerHTML = `<div class="card small">${esc(r.error)}</div>`; q("fpPack").textContent = ""; return; }
+    const c = CONF[r.conf];
+    out.innerHTML = `<div class="card" style="border-color:${c[1]}">
+      <div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:30px;font-weight:800">≈ ${gbp(r.price)}</span><span class="small">per roll</span></div>
+      <div class="small" style="color:${c[1]};font-weight:700">${c[0]} · ${gbp(r.rate * 1000)} per 1,000 m² · ${Math.round(r.area).toLocaleString("en-GB")} m² on a ${num(r.L)} m roll</div>
+      <div class="small" style="margin-top:4px">${esc(r.basis)}</div>
+      ${r.refs && r.refs.length ? `<div class="small" style="margin-top:8px"><b>Nearest you've sold:</b><br>${r.refs.map(x => `${esc(x.name || x.t + "µm " + x.w + "mm")} — ${gbp(x.ref)} <span class="muted">(${esc(x.note)})</span>`).join("<br>")}</div>` : ""}</div>`;
+    const L = +s.pl, W = +s.pw, H = +s.ph;
+    if (L > 0 && W > 0 && H > 0) {
+      const a = packFilm(L, W, H, 30, 0, r.L);
+      q("fpPack").innerHTML = `${a.cut}mm of film per pack · ≈ <b>${a.packs.toLocaleString("en-GB")}</b> packs per roll · ≈ <b>${a.packs ? perPack(r.price / a.packs) : "—"}</b> per pack`
+        + (+s.w !== a.recW ? ` · <a href="#" id="useW">this pack needs ${a.recW}mm — use it</a>` : "");
+      const u = q("useW"); if (u) u.onclick = e => { e.preventDefault(); q("fW").value = a.recW; calc(); };
+    } else q("fpPack").textContent = "Enter a pack size for packs per roll and cost per pack.";
+  };
+  v.querySelectorAll("input,select").forEach(i => i.addEventListener("input", calc));
+  calc();
+});
+
 // One line for a saved pack: film, packs per roll and (if a price is known) cost per pack.
 function packSummary(key, p) {
   if (!(p.length_mm > 0 && p.width_mm > 0 && p.height_mm > 0)) return "";
@@ -115,7 +197,8 @@ route(/^#\/pack(?:\/([^/]+))?(?:\/([^/]+))?$/, (keyArg, pidArg) => {
     if (!(r.RL > 0)) { out.innerHTML = '<div class="card small">Enter the roll length.</div>'; cur = null; keep(); return; }
     const a = packFilm(r.L, r.W, r.H, r.O, r.S, r.RL), b = packFilm(r.W, r.L, r.H, r.O, r.S, r.RL);
     // roll price follows the film unless you typed your own
-    const kp = knownPrice(key, a.recW, mic);
+    let kp = knownPrice(key, a.recW, mic);
+    if (!kp && mic) { const e = estimateFilm(mic, a.recW, r.RL, true, false); if (!e.error) kp = {price: Math.round(e.price * 100) / 100, src: e.conf === "known" ? "the price guide (what you've sold this roll at)" : `the price guide (APPROX, ${CONF[e.conf][0]})`}; }
     if (!priceTyped) { q("pP").value = kp ? kp.price : ""; lastAuto = kp; }
     const P = val("pP");
     q("pSrc").innerHTML = P > 0 ? (priceTyped ? `Typed by you${kp && !sameN(kp.price, P) ? ` · <a href="#" id="useKp">use ${esc(kp.src)}: ${gbp(kp.price)}</a>` : ""}` : `From ${esc(kp ? kp.src : "")}`)

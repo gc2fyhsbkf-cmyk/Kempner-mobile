@@ -83,7 +83,7 @@ async function loadAll() {
 }
 async function savePending() { await KV.set("pending", PENDING); buildIndex(); updateBadges(); }
 const saveMeta = () => KV.set("meta", META);
-const APP_V = 32;
+const APP_V = 35;
 // 🧭 which app Directions open in (Apple Maps / Google Maps / Waze) — set on Plan my day or More
 const NAV_APPS = [["apple", "Apple Maps"], ["google", "Google Maps"], ["waze", "Waze"]];
 function navUrl(addr, geo) {
@@ -299,6 +299,7 @@ function describe(e) {
     case "equipment_service": return `🔧 Service logged: ${d.machine || "machine"} · ${niceDate(d.date)}`;
     case "equipment_spare": return `🔩 Spares: ${num(d.quantity)} × ${d.name} (${d.machine || "machine"})`;
     case "sticky_new": return `📌 Sticky: ${String(d.text || "").slice(0, 60)}`;
+    case "film_check": return `🎞 Film check: ${d.film_name} — ${({stock: "has stock", order: "wants to order", no_answer: "no answer", elsewhere: "buying elsewhere"})[d.outcome] || d.outcome}${d.rolls_left != null ? ", ~" + num(d.rolls_left) + " rolls left" : d.days_left != null ? ", enough for ~" + d.days_left + " days" : ""}${d.next_check ? " · again " + niceDate(d.next_check) : ""}`;
     case "sample_left": return `🧪 Samples left: ${num(d.quantity)} × ${d.spec}${d.chase_date ? " · chase " + niceDate(d.chase_date) : ""}`;
     case "company_delete": return `🗑 Delete company: ${d.name}`;
     case "visit_snooze": return d.days ? `💤 No visit suggestions for ${d.days} days` : "💤 Don't suggest visiting";

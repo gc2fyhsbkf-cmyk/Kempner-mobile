@@ -312,7 +312,8 @@ route(/^#\/plan(?:\/(\d{4}-\d{2}-\d{2}))?$/, async dArg => {
       || '<div class="empty">No stops yet. Add the customers you\'re seeing.</div>'}</div>
     <div class="btnrow">
       <button class="btn sm" id="addStop">＋ Add stop</button><a class="btn sm sec" href="#/dropin">📍 Drop-in</a>
-      <button class="btn sm sec" id="bestOrder" ${stops.length > 1 ? "" : "disabled"}>✨ Best order</button></div>
+      <button class="btn sm sec" id="bestOrder" ${stops.length > 1 ? "" : "disabled"}>✨ Best order</button>
+      <button class="btn sm sec" id="daySheet" ${stops.length ? "" : "disabled"} title="The day's stops on one PDF — save it to Files for no-signal days">📄 Day sheet</button></div>
     ${stops.length ? `<div class="btnrow2">
       ${(nx => nx ? `<a class="btn" href="${navUrl(nx.addr, nx.geo)}" target="_blank">🧭 Next: ${esc(nx.name.split(" ").slice(0, 2).join(" "))}<span>${esc(navName())}</span></a>` : "")(stops.find(s => !s.done && (s.addr || s.geo)))}
       <a class="btn green" href="${routeUrl(stops, start)}" target="_blank">🗺 Whole day<span>Google Maps · all stops</span></a></div>
@@ -338,6 +339,7 @@ route(/^#\/plan(?:\/(\d{4}-\d{2}-\d{2}))?$/, async dArg => {
       <button class="btn block sec" data-days="0">Don't suggest again</button>`, el => el.querySelectorAll("[data-days]").forEach(x => x.onclick = async () => {
         const days = +x.dataset.days || null; await addEvent("visit_snooze", k, {days, until: days ? addDays(days) : ""}); closeSheet(); toast("Snoozed"); render(); })); });
   v.querySelector("#addStop").onclick = () => pickCompany("Add a stop", async k => { closeSheet(); await addToPlan(d, k); await ensureGeo([companyPostcode(k)]); render(); });
+  v.querySelector("#daySheet").onclick = async () => { try { await daySheet(d); } catch (e) { toast(e.message || "Couldn't make the PDF"); } };
   v.querySelector("#bestOrder").onclick = async () => {
     await ensureGeo(stops.map(s => s.pc).concat(homePc(), officePc()), true);
     const cfg = ROAD.mileage[d] || {}, ends = dayEnds(cfg), sp = endPoint(ends.s), ep = endPoint(ends.e);
@@ -755,7 +757,60 @@ function runningLate(key, m) {
 async function readyForNoSignal() {
   const pcs = [...new Set(scope().map(c => companyPostcode(c._key)).filter(Boolean).concat([homePc(), officePc()].filter(Boolean)))];
   try { await ensureGeo(pcs, true); } catch (e) {}
+  try { await prefetchPlanMiles(); } catch (e) {}
   META.readyAt = nowIso(); await saveMeta();
+}
+// real road miles for the planned days' legs, fetched while there's signal (mileage then needs none)
+async function prefetchPlanMiles() {
+  if (navigator.onLine === false) return 0;
+  const days = [...new Set([localDate(), nextWorkday(1), nextWorkday(2)])], pairs = [];
+  for (const d of days) {
+    const keys = planFor(d).filter(k => IDX.co.get(k)); if (!keys.length) continue;
+    const ends = dayEnds(ROAD.mileage[d] || {}), sp = endPoint(ends.s), ep = endPoint(ends.e);
+    const pts = [sp && sp.pc, ...keys.map(k => companyPostcode(k)), ep && ep.pc].filter(Boolean);
+    for (let i = 1; i < pts.length; i++) { const a = pts[i - 1], b = pts[i];
+      if (a !== b && ROAD.dist[distKey(a, b)] == null && geoOf(a) && geoOf(b)) pairs.push([a, b]); }
+  }
+  let n = 0;
+  for (const [a, b] of pairs.slice(0, 30)) { try { await roadMiles(a, b); n++; } catch (e) { break; } }
+  if (n) await saveRoad("dist");
+  return n;
+}
+
+// ---------- 📄 DAY SHEET: the day's stops on one PDF, to keep in Files for no-signal days ----------
+async function daySheet(d) {
+  await loadJsPDF();
+  const keys = planFor(d).filter(k => IDX.co.get(k)), mts = meetingsOn(d);
+  const {jsPDF} = window.jspdf, doc = new jsPDF({unit: "pt", format: "a4"});
+  const W = 595.28, L = 40, R = W - 40, CW = R - L; let y = 50;
+  const line = (t, size = 9.5, style = "normal", col = [20, 24, 32], gap = 2) => {
+    doc.setFont("helvetica", style); doc.setFontSize(size); doc.setTextColor(...col);
+    const w = doc.splitTextToSize(pdfSafe(t), CW - 22);
+    if (y + w.length * size * 1.25 > 800) { doc.addPage(); y = 50; }
+    doc.text(w, L + 22, y); y += w.length * size * 1.25 + gap; };
+  doc.setFont("times", "bold"); doc.setFontSize(22); doc.setTextColor(215, 25, 45); doc.text("KEMPNER", L, y);
+  doc.setFont("helvetica", "bold"); doc.setFontSize(13); doc.setTextColor(20, 24, 32);
+  const [yy, mo, dd] = d.split("-").map(Number), dt = new Date(yy, mo - 1, dd);
+  doc.text(pdfSafe(`Day sheet - ${["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"][dt.getDay()]} ${longDate(dt)}`), R, y, {align: "right"}); y += 10;
+  doc.setDrawColor(220); doc.line(L, y, R, y); y += 22;
+  keys.forEach((k, i) => {
+    const c = IDX.co.get(k), a = rows("addresses", k)[0], t = stopTime(d, k, mts);
+    if (y > 700) { doc.addPage(); y = 50; }
+    doc.setFillColor(215, 25, 45); doc.circle(L + 8, y - 4, 8, "F"); doc.setTextColor(255); doc.setFont("helvetica", "bold"); doc.setFontSize(9);
+    doc.text(String(i + 1), L + 8, y - 1, {align: "center"});
+    line(`${c.name}${t ? "   " + t : ""}`, 12, "bold", [20, 24, 32], 1);
+    const addr = a ? (a.lines || "").replace(/\n/g, ", ") : ""; if (addr) line(addr, 9.5, "normal", [70, 78, 90]);
+    const ppl = people(k).slice(0, 3).map(p => `${p.name}${p.numbers && p.numbers[0] ? " " + p.numbers[0].number : ""}`).join("  |  ");
+    if (ppl) line(ppl, 9.5);
+    const si = siteInfo(k); if (si) line("On arrival: " + si, 9.5, "bold", [150, 90, 0]);
+    const lt = lastTimeLine(k).replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/^\S+\s/, "");
+    if (lt) line(lt, 9, "italic", [90, 98, 110]);
+    const oa = openActions(k).slice(0, 3); if (oa.length) line("To do: " + oa.map(x => x.note).join("; "), 9);
+    y += 10; doc.setDrawColor(235); doc.line(L + 22, y - 6, R, y - 6); y += 6;
+  });
+  if (!keys.length) line("No stops planned.", 11);
+  const f = dataUriToFile(doc.output("datauristring"), `Day sheet ${d}.pdf`, "application/pdf");
+  await shareFile(f);
 }
 // stops today / next work day that the phone can't place (no postcode, or a postcode it couldn't find)
 function stopsNotReady() {
@@ -768,3 +823,89 @@ function stopsNotReady() {
   }
   return out;
 }
+
+// ---------- 🎞 Film check: what they said about a film the tracker thinks is due (same as the PC's Film check) ----------
+function filmCheckSuggest(f, outcome, rollsLeft, daysLeft) {
+  const add = n => { const d = new Date(); d.setDate(d.getDate() + n); while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() + 1); return localDate(d); };
+  const usual = f.last_qty && f.interval_days ? f.last_qty / f.interval_days : 0;
+  const since = f.last_order ? Math.round((Date.now() - new Date(f.last_order + "T12:00").getTime()) / 864e5) : 0;
+  if (outcome === "stock") {
+    let run = null, rate = 0;
+    if (daysLeft != null) run = daysLeft;
+    else if (rollsLeft != null) {
+      rate = (f.last_qty && since >= 7 && f.last_qty - rollsLeft > 0) ? (f.last_qty - rollsLeft) / since : usual;
+      if (rate > 0) run = Math.round(rollsLeft / rate);
+    }
+    if (run != null) {
+      const n = Math.min(120, Math.max(2, run - 3));
+      let why = `a few days before they run out (~${run}d)`;
+      if (rate && usual && rollsLeft != null) why += rate < usual * 0.8 ? " · slower than usual" : rate > usual * 1.2 ? " · quicker than usual" : "";
+      return [add(n), why];
+    }
+    return [add(10), "10 days — no amount given"];
+  }
+  if (outcome === "order") return [add(3), "chase the PO if it hasn't come in"];
+  if (outcome === "no_answer") return [add(2), "try again in a couple of days"];
+  if (outcome === "elsewhere") return [add(60), "win-back call in ~2 months"];
+  return [add(7), ""];
+}
+route(/^#\/filmcheck\/([^/]+)(?:\/(\d+))?$/, (key, idx) => {
+  const c = mustCo(key); if (!c) return;
+  const films = (view(key) || {}).films || [];
+  if (!films.length) { form("Film check · " + c.name, "#/c/" + key, `<div class="empty">No tracked film for ${esc(c.name)} yet — it appears here once they've ordered film.</div>`, "OK", async () => true); return; }
+  const rank = f => ({overdue: 0, due: 1, checked: 2, ok: 3}[f.state] ?? 4);
+  let fi = idx != null ? +idx : films.indexOf([...films].sort((a, b) => rank(a) - rank(b))[0]);
+  const stTxt = f => f.state === "overdue" ? `overdue ${-f.days_until}d` : f.state === "due" ? `due in ${f.days_until}d` : f.state === "checked" ? "checked" : f.state === "elsewhere" ? "buying elsewhere" : f.next_due ? "next ~" + niceDate(f.next_due) : "";
+  form("Film check · " + c.name, "#/c/" + key, `
+    ${films.length > 1 ? `<label class="f">Which film?</label>${opt("film", films.map((f, i) => [i, `${esc(f.name)}<br><span class="small">${esc(stTxt(f))}</span>`]), fi)}` : `<div style="font-weight:700;margin:6px 2px">${esc(films[0].name)} <span class="small">${esc(stTxt(films[0]))}</span></div>`}
+    <div class="small" id="fcInfo" style="margin:4px 2px"></div>
+    <label class="f">What did they say?</label>${opt("outcome", [["stock", "✓ Has stock"], ["order", "🛒 Wants to order"], ["no_answer", "📵 No answer"], ["elsewhere", "⇄ Elsewhere"]], "")}
+    <div id="fcStock" style="display:none">
+      <div class="two"><div><label class="f">Rolls left</label><input class="f" name="rolls_left" type="number" inputmode="decimal" min="0" placeholder="e.g. 5"></div>
+      <div><label class="f">…or enough for</label><div style="display:flex;gap:6px"><input class="f" name="dur" type="number" inputmode="numeric" min="0" style="flex:1" placeholder="2">
+        <select class="f" name="unit" style="flex:1"><option value="7">weeks</option><option value="1">days</option><option value="30">months</option></select></div></div></div>
+      <label style="display:flex;gap:8px;align-items:center;margin:8px 2px"><input type="checkbox" name="quiet" value="1"> Quiet spell — don't let it slow their usual pace</label>
+    </div>
+    <div id="fcElse" style="display:none">
+      <label class="f">Who with? (optional)</label><input class="f" name="competitor">
+      <label class="f">Why?</label>${opt("reason", [["Price", "Price"], ["Delivery", "Delivery"], ["Quality", "Quality"], ["Other", "Other"]], "")}
+      <div class="small" style="margin:4px 2px">Comes off the overdue list on the PC and gets a win-back action instead. Their next order puts it back to normal.</div>
+    </div>
+    <label class="f" id="fcWhenL">Check again</label><input class="f" type="date" name="next_check">
+    <div class="small" id="fcWhy" style="margin:4px 2px"></div>
+    <label style="display:flex;gap:8px;align-items:center;margin:8px 2px"><input type="checkbox" name="add_action" value="1" checked> <span id="fcActL">Add a 'Film check' action on that date</span></label>
+    <label class="f">Note (optional)</label><textarea class="f" name="note" placeholder="e.g. quiet month, busy again in January"></textarea>`, "Save check",
+    async fd => {
+      const f = films[fd.film != null ? +fd.film : fi];
+      if (!fd.outcome) throw new Error("pick what they said");
+      if (!fd.next_check) throw new Error("pick a check-again date");
+      const rl = fd.rolls_left !== "" && fd.rolls_left != null ? +fd.rolls_left : null;
+      const dl = rl == null && fd.dur ? Math.round(+fd.dur * +(fd.unit || 7)) : null;
+      await addEvent("film_check", key, {product_ids: f.product_ids, film_name: f.name, outcome: fd.outcome,
+        rolls_left: fd.outcome === "stock" ? rl : null, days_left: fd.outcome === "stock" ? dl : null,
+        quiet: fd.outcome === "stock" && !!fd.quiet, next_check: fd.next_check, add_action: !!fd.add_action,
+        competitor: fd.outcome === "elsewhere" ? (fd.competitor || "") : "", reason: fd.outcome === "elsewhere" ? (fd.reason || "") : "",
+        note: fd.note || "", date: localDate()});
+    });
+  const frm = $("#frm"); let userDate = false;
+  const val = n => { const el = frm.querySelector(`[name="${n}"]:checked`) || frm.querySelector(`[name="${n}"]`); return el ? el.value : ""; };
+  const refresh = () => {
+    const sel = frm.querySelector('[name="film"]:checked'); if (sel) fi = +sel.value;
+    const f = films[fi], o = (frm.querySelector('[name="outcome"]:checked') || {}).value || "";
+    const u = f.last_qty && f.interval_days ? f.last_qty / f.interval_days : 0;
+    $("#fcInfo").innerHTML = [f.last_order ? `Last order ${esc(niceDate(f.last_order))}${f.last_qty ? " · " + num(f.last_qty) + " rolls" : ""}` : "",
+      u ? (u >= 0.95 ? `usually ~${u.toFixed(1)} rolls/day` : `usually ~1 roll every ${(1 / u).toFixed(1)} days`) : "",
+      f.last_check ? "Last time: " + esc(f.last_check) : ""].filter(Boolean).join(" · ");
+    $("#fcStock").style.display = o === "stock" ? "" : "none";
+    $("#fcElse").style.display = o === "elsewhere" ? "" : "none";
+    $("#fcWhenL").textContent = o === "elsewhere" ? "Win-back call" : "Check again";
+    $("#fcActL").textContent = o === "elsewhere" ? "Add a 'Win back film' action on that date" : "Add a 'Film check' action on that date (moves any open one)";
+    const rlv = val("rolls_left"), du = val("dur");
+    const [d, why] = filmCheckSuggest(f, o, rlv !== "" ? +rlv : null, rlv === "" && du !== "" ? Math.round(+du * +(val("unit") || 7)) : null);
+    if (!userDate && o) frm.querySelector('[name="next_check"]').value = d;
+    $("#fcWhy").textContent = o ? `Suggested ${niceDate(d)} — ${why}` : "";
+  };
+  frm.addEventListener("change", e => { if (e.target.name === "next_check") userDate = true; else if (e.target.name === "outcome" || e.target.name === "film") userDate = false; refresh(); });
+  frm.addEventListener("input", e => { if (["rolls_left", "dur"].includes(e.target.name)) { if (e.target.name === "rolls_left" && e.target.value) frm.querySelector('[name="dur"]').value = ""; if (e.target.name === "dur" && e.target.value) frm.querySelector('[name="rolls_left"]').value = ""; refresh(); } });
+  refresh();
+});
